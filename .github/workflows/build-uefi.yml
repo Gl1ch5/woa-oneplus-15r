@@ -1,0 +1,68 @@
+name: Build OnePlus 15R (macan) Win11 UEFI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build target (RELEASE or DEBUG)'
+        required: true
+        default: 'RELEASE'
+        type: choice
+        options:
+          - RELEASE
+          - DEBUG
+
+jobs:
+  build-uefi:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout woa-oneplus-15r
+        uses: actions/checkout@v4
+
+      - name: Clone Project-Silicium/Mu-Silicium
+        run: |
+          git clone --recursive --depth 1 --shallow-submodules https://github.com/Project-Silicium/Mu-Silicium.git Mu-Silicium
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq acpica-tools
+          cd Mu-Silicium
+          chmod +x setup_env.sh
+          ./setup_env.sh -p apt || true
+          python3 -m pip install --break-system-packages -r pip-requirements.txt || python3 -m pip install -r pip-requirements.txt
+
+      - name: Apply OnePlus 15R (macan) Win11 ACPI & MemoryMap overlay
+        run: |
+          python3 scripts/generate_acpi.py overlay/Platforms/OnePlus/macanPkg/AcpiTables
+          cp -rv overlay/* Mu-Silicium/
+
+      - name: Build UEFI image for macan
+        run: |
+          cd Mu-Silicium
+          BUILD_TYPE="${{ inputs.build_type || 'RELEASE' }}"
+          python3 build_uefi.py -d macan -r "$BUILD_TYPE" || python3 build_uefi.py -d macan
+
+      - name: Collect built UEFI image(s)
+        run: |
+          mkdir -p dist
+          find Mu-Silicium -maxdepth 3 -name "*.img" -exec cp -v {} dist/ \;
+          ls -lh dist/
+
+      - name: Upload UEFI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mu-macan-win11-uefi-${{ inputs.build_type || 'RELEASE' }}
+          path: dist/*.img
+          if-no-files-found: warn
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.img
