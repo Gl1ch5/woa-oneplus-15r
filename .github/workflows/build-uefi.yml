@@ -17,6 +17,9 @@ on:
           - RELEASE
           - DEBUG
 
+permissions:
+  contents: write
+
 jobs:
   build-uefi:
     runs-on: ubuntu-24.04
@@ -37,24 +40,30 @@ jobs:
           ./setup_env.sh -p apt || true
           python3 -m pip install --break-system-packages -r pip-requirements.txt || python3 -m pip install -r pip-requirements.txt
 
-      - name: Apply OnePlus 15R (macan) Win11 ACPI & MemoryMap overlay
+      - name: Apply OnePlus 15R (macan) Win11 ACPI, MemoryMap & USB Host overlay
         run: |
           python3 scripts/generate_acpi.py overlay/Platforms/OnePlus/macanPkg/AcpiTables
           cp -rv overlay/* Mu-Silicium/
+          python3 scripts/patch_usb_host.py Mu-Silicium/Platforms/OnePlus/macanPkg/Include
 
-      - name: Build UEFI image for macan
+      - name: Build UEFI image (USB Device / Mass Storage Mode)
         run: |
+          mkdir -p dist
           cd Mu-Silicium
           BUILD_TYPE="${{ inputs.build_type || 'RELEASE' }}"
           python3 build_uefi.py -d macan -r "$BUILD_TYPE" || python3 build_uefi.py -d macan
+          IMG=$(find . -maxdepth 3 -name "Mu-macan.img" | head -n 1); test -n "$IMG" && cp -v "$IMG" ../dist/Mu-macan-device.img
 
-      - name: Collect built UEFI image(s)
+      - name: Build UEFI image (USB Host Mode — OTG / Windows To Go)
         run: |
-          mkdir -p dist
-          find Mu-Silicium -maxdepth 3 -name "*.img" -exec cp -v {} dist/ \;
-          ls -lh dist/
+          sed -i 's/FORCE_USB_HOST_MODE            = 0/FORCE_USB_HOST_MODE            = 1/' Mu-Silicium/Platforms/OnePlus/macanPkg/macan.dsc
+          cd Mu-Silicium
+          BUILD_TYPE="${{ inputs.build_type || 'RELEASE' }}"
+          python3 build_uefi.py -d macan -r "$BUILD_TYPE" || python3 build_uefi.py -d macan
+          IMG=$(find . -maxdepth 3 -name "Mu-macan.img" | head -n 1); test -n "$IMG" && cp -v "$IMG" ../dist/Mu-macan-host.img
+          ls -lh ../dist/
 
-      - name: Upload UEFI artifact
+      - name: Upload UEFI artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Mu-macan-win11-uefi-${{ inputs.build_type || 'RELEASE' }}
@@ -66,3 +75,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.img
+          generate_release_notes: true

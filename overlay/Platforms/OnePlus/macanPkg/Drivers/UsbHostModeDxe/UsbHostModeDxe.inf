@@ -1,0 +1,21 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = UsbHostModeDxe
+  FILE_GUID                      = 7D91A3B2-4F8C-4E6D-9B2A-15C8E40F3A11
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SetUsbHostMode
+
+[Sources]
+  UsbHostModeDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  DebugLib
+  UefiDriverEntryPoint
+  UefiRuntimeServicesTableLib
+
+[Depex]
+  gEfiVariableWriteArchProtocolGuid

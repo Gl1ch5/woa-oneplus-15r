@@ -26,6 +26,7 @@
   SKUID_IDENTIFIER               = DEFAULT
   FLASH_DEFINITION               = macanPkg/macan.fdf
   USE_CUSTOM_DISPLAY_DRIVER      = 0
+  FORCE_USB_HOST_MODE            = 0
 
 !include MolokaiPkg/MolokaiPkg.dsc.inc
 
@@ -78,3 +79,10 @@
   # ACPI Tables
   #
   macanPkg/AcpiTables/AcpiTables.inf
+
+!if $(FORCE_USB_HOST_MODE) == 1
+  #
+  # Force primary USB-C port into Host Mode before UsbConfigDxe
+  #
+  macanPkg/Drivers/UsbHostModeDxe/UsbHostModeDxe.inf
+!endif
