@@ -1,66 +1,101 @@
-name: Build Stripped Win11 ARM64 & Upload to Google Drive
+name: Build Nano Windows 11 ARM64 & Publish to Releases
 
 on:
   workflow_dispatch:
     inputs:
-      gdrive_source_path:
-        description: 'Path to base Windows 11 ARM64 ISO/WIM/ESD on Google Drive'
+      language:
+        description: 'Windows 11 ARM64 language (ru-ru or en-us)'
         required: true
-        type: string
-      gdrive_dest_folder:
-        description: 'Destination folder on Google Drive'
+        default: 'ru-ru'
+        type: choice
+        options:
+          - ru-ru
+          - en-us
+      release_tag:
+        description: 'GitHub Release tag for the stripped Windows 11 ARM64 image'
         required: true
-        default: 'woa-oneplus-15r'
-        type: string
-      image_index:
-        description: 'Edition index in install.wim'
-        required: true
-        default: '1'
+        default: 'win11-arm64-nano-v1'
         type: string
 
+permissions:
+  contents: write
+
 jobs:
-  strip-win11:
+  build-win11-nano:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Install rclone & configure Google Drive
-        shell: pwsh
-        env:
-          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:RCLONE_CONF)) {
-            throw "RCLONE_CONF secret is not set"
-          }
-          Invoke-WebRequest -Uri "https://downloads.rclone.org/rclone-current-windows-amd64.zip" -OutFile "rclone.zip"
-          Expand-Archive "rclone.zip" -DestinationPath "C:\rclone" -Force
-          $rcExe = Get-ChildItem "C:\rclone" -Recurse -Filter "rclone.exe" | Select-Object -First 1
-          Copy-Item $rcExe.FullName "C:\Windows\System32\rclone.exe" -Force
-          New-Item -ItemType Directory -Force -Path "$env:APPDATA\rclone" | Out-Null
-          Set-Content -Path "$env:APPDATA\rclone\rclone.conf" -Value $env:RCLONE_CONF -Encoding UTF8
-
-      - name: Download base Windows 11 ARM64 image from Google Drive
+      - name: Resolve & download official Microsoft Windows 11 24H2 ARM64 ESD
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "C:\woa_work" | Out-Null
-          rclone copy "gdrive:${{ inputs.gdrive_source_path }}" "C:\woa_work" --stats 30s
-          Get-ChildItem "C:\woa_work" | Format-Table Name, Length
+          $cab = "C:\woa_work\products.cab"
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?LinkId=2156292" -OutFile $cab -UseBasicParsing
+          & expand $cab -F:products.xml "C:\woa_work" | Out-Null
+          [xml]$xml = Get-Content "C:\woa_work\products.xml"
+          $lang = "${{ inputs.language }}"
+          $fileNode = $xml.SelectNodes("//File") | Where-Object {
+            $_.Architecture -eq "ARM64" -and $_.LanguageCode -eq $lang -and $_.Edition -eq "Professional"
+          } | Select-Object -First 1
+          if (-not $fileNode) { throw "Could not find ARM64 $lang Professional in Microsoft catalog" }
+          $esdUrl = $fileNode.FilePath
+          Write-Host "Downloading official Microsoft ESD: $esdUrl" -ForegroundColor Cyan
+          & curl.exe -L --retry 3 --fail -o "C:\woa_work\base_win11_arm64.esd" "$esdUrl"
+          Get-Item "C:\woa_work\base_win11_arm64.esd" | Format-Table Name, Length
 
-      - name: Strip Windows 11 ARM64 offline via DISM
+      - name: Extract WinPE ARM64 RAM-disk (boot.wim) for fast bring-up testing
         shell: pwsh
         run: |
-          $file = Get-ChildItem "C:\woa_work" | Where-Object { $_.Extension -in ".iso", ".wim", ".esd" } | Select-Object -First 1
-          if (-not $file) { throw "No .iso / .wim / .esd found in C:\woa_work" }
-          if ($file.Extension -eq ".iso") {
-            .\scripts\strip_win11_arm64.ps1 -IsoPath $file.FullName -WorkDir "C:\woa_work" -ImageIndex ${{ inputs.image_index }} -UseRecoveryCompression
+          New-Item -ItemType Directory -Force -Path "C:\woa_out" | Out-Null
+          & dism /Export-Image /SourceImageFile:"C:\woa_work\base_win11_arm64.esd" /SourceIndex:2 /DestinationImageFile:"C:\woa_out\WinPE_ARM64_macan.wim" /Compress:maximum
+          Get-Item "C:\woa_out\WinPE_ARM64_macan.wim" | Format-Table Name, Length
+
+      - name: Strip Windows 11 ARM64 to Nano size (<2 GB target)
+        shell: pwsh
+        run: |
+          .\scripts\strip_win11_arm64.ps1 `
+            -WimPath "C:\woa_work\base_win11_arm64.esd" `
+            -WorkDir "C:\woa_work" `
+            -EditionMatch "Pro" `
+            -OutputFile "Win11_ARM64_macan_nano.esd"
+
+          $esd = Get-Item "C:\woa_work\Win11_ARM64_macan_nano.esd"
+          $limit = 1980MB
+          if ($esd.Length -le $limit) {
+            Write-Host "Fits in single GitHub Release asset! ($([math]::Round($esd.Length/1GB, 2)) GB)" -ForegroundColor Green
+            Move-Item $esd.FullName "C:\woa_out\Win11_ARM64_macan_nano.esd" -Force
           } else {
-            .\scripts\strip_win11_arm64.ps1 -WimPath $file.FullName -WorkDir "C:\woa_work" -ImageIndex ${{ inputs.image_index }} -UseRecoveryCompression
+            Write-Host "Exceeds 1.98 GB ($([math]::Round($esd.Length/1GB, 2)) GB), splitting into 1900 MB 7z volumes..." -ForegroundColor Yellow
+            & 7z a -mx=0 -v1900m "C:\woa_out\Win11_ARM64_macan_nano.esd.7z" $esd.FullName
           }
+          Remove-Item -Force "C:\woa_work\base_win11_arm64.esd" -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\woa_out" | Format-Table Name, Length
 
-      - name: Upload stripped WIM to Google Drive
-        shell: pwsh
-        run: |
-          rclone copy "C:\woa_work\install_macan_lite.wim" "gdrive:${{ inputs.gdrive_dest_folder }}" --stats 30s
-          rclone ls "gdrive:${{ inputs.gdrive_dest_folder }}"
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "Windows 11 24H2 ARM64 Nano (${{ inputs.language }}) + WinPE"
+          prerelease: true
+          files: C:\woa_out\*
+          body: |
+            Automated ultra-stripped **Windows 11 24H2 Pro ARM64** (`${{ inputs.language }}`) + **WinPE ARM64** RAM-disk for OnePlus 15R (`macan` / SM8845).
+
+            ### What was stripped / disabled:
+            - All UWP/Appx bloat (Store apps, Xbox, Copilot, Teams, Widgets, Clipchamp, etc.)
+            - Edge, OneDrive, WinRE (`Winre.wim`), Speech/IME/OCR/Handwriting, printer drivers, legacy optional features, `WinSxS\Backup`
+            - Windows Defender, Windows Update, Telemetry, SysMain (Superfetch), Search Indexing, Hibernation, Fast Startup, Pagefile
+            - TPM / Secure Boot / RAM / CPU / OOBE online account checks bypassed
+            - `pnputil`, Device Manager, USB (`usbxhci`/`usbstor`/`usbhid`), BasicDisplay, Explorer, CMD/PowerShell preserved
+
+            ### Quick Deploy (Windows To Go on prepared GPT partitions `W:` = NTFS, `S:` = FAT32 EFI):
+            ```powershell
+            dism /Apply-Image /ImageFile:Win11_ARM64_macan_nano.esd /Index:1 /ApplyDir:W:\ /Compact
+            bcdboot W:\Windows /s S: /f UEFI
+            bcdedit /store S:\EFI\Microsoft\Boot\BCD /set "{default}" testsigning on
+            bcdedit /store S:\EFI\Microsoft\Boot\BCD /set "{default}" nointegritychecks on
+            bcdedit /store S:\EFI\Microsoft\Boot\BCD /set "{default}" sos on
+            ```
