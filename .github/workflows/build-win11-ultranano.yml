@@ -1,0 +1,90 @@
+name: Build Ultra-Nano Win11 ARM64 (Fast Parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: 'Language (ru-ru or en-us)'
+        required: true
+        default: 'ru-ru'
+        type: choice
+        options:
+          - ru-ru
+          - en-us
+      release_tag:
+        description: 'GitHub Release tag'
+        required: true
+        default: 'win11-arm64-ultranano-v1'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-ultranano:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Download Windows 11 24H2 ARM64 ESD & wimlib in parallel
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\woa_ultra", "C:\woa_out", "C:\tools" | Out-Null
+          $cab = "C:\woa_ultra\products.cab"
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?LinkId=2156292" -OutFile $cab -UseBasicParsing
+          & 7z e -y "-oC:\woa_ultra" $cab | Out-Null
+          [xml]$xml = Get-Content "C:\woa_ultra\products.xml"
+          $lang = "${{ inputs.language }}"
+          $esdUrl = ($xml.SelectNodes("//File") | Where-Object {
+            $_.Architecture -eq "ARM64" -and $_.LanguageCode -eq $lang -and $_.Edition -eq "Professional"
+          } | Select-Object -First 1).FilePath
+          if (-not $esdUrl) { throw "ESD URL not found" }
+
+          # Download ESD and wimlib in parallel
+          $j1 = Start-Job -ScriptBlock {
+            param($u)
+            & curl.exe -L --retry 3 --fail -sS -o "C:\woa_ultra\base.esd" "$u"
+          } -ArgumentList $esdUrl
+          $j2 = Start-Job -ScriptBlock {
+            Invoke-WebRequest -Uri "https://wimlib.net/downloads/wimlib-1.14.4-windows-x86_64-bin.zip" -OutFile "C:\tools\wimlib.zip" -UseBasicParsing
+            Expand-Archive "C:\tools\wimlib.zip" -DestinationPath "C:\tools\wimlib" -Force
+          }
+          Wait-Job $j1, $j2 | Receive-Job
+          Remove-Job $j1, $j2
+          Get-Item "C:\woa_ultra\base.esd" | Format-Table Name, Length
+
+      - name: Run parallel Ultra-Nano strip (WinSxS trimmed + multi-threaded wimlib)
+        shell: pwsh
+        run: |
+          $wimlib = (Get-ChildItem "C:\tools\wimlib" -Recurse -Filter "wimlib-imagex.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          Write-Host "wimlib: $wimlib"
+          .\scripts\strip_win11_ultranano.ps1 `
+            -WimPath "C:\woa_ultra\base.esd" `
+            -WorkDir "C:\woa_ultra" `
+            -EditionMatch "Pro" `
+            -OutputFile "Win11_ARM64_macan_ultranano.esd" `
+            -WimlibExe "$wimlib"
+
+          Remove-Item -Force "C:\woa_ultra\base.esd" -ErrorAction SilentlyContinue
+          $esd = Get-Item "C:\woa_ultra\Win11_ARM64_macan_ultranano.esd"
+          if ($esd.Length -le 1980MB) {
+            Move-Item $esd.FullName "C:\woa_out\Win11_ARM64_macan_ultranano.esd" -Force
+          } else {
+            & 7z a -mx=0 -v1900m "C:\woa_out\Win11_ARM64_macan_ultranano.esd.7z" $esd.FullName
+          }
+          Get-ChildItem "C:\woa_out" | Format-Table Name, Length
+
+      - name: Publish Ultra-Nano release to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "Windows 11 24H2 ARM64 Ultra-Nano (${{ inputs.language }})"
+          prerelease: true
+          files: C:\woa_out\*
+          body: |
+            Ultra-Nano **Windows 11 24H2 Pro ARM64** (`${{ inputs.language }}`) built for RAM-disk / low-storage bring-up on OnePlus 15R (`macan` / SM8845).
+            - Redundant `WinSxS` assemblies stripped (essential GUI/CRT SxS preserved)
+            - Defender, Windows Update, Edge, OneDrive, WinRE, Appx bloat, Speech/IME, printer/modem/scanner drivers removed
+            - Multi-threaded `wimlib-imagex --solid` compression
