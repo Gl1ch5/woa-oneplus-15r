@@ -34,7 +34,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "C:\woa_work" | Out-Null
           $cab = "C:\woa_work\products.cab"
           Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?LinkId=2156292" -OutFile $cab -UseBasicParsing
-          & expand $cab -F:products.xml "C:\woa_work" | Out-Null
+          & 7z e -y "-oC:\woa_work" $cab | Out-Null
           [xml]$xml = Get-Content "C:\woa_work\products.xml"
           $lang = "${{ inputs.language }}"
           $fileNode = $xml.SelectNodes("//File") | Where-Object {
