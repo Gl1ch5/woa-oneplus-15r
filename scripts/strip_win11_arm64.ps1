@@ -53,29 +53,20 @@ try {
         throw "Specify -IsoPath or -WimPath."
     }
 
-    # Auto-detect edition index (critical for Microsoft MCT ESDs where Pro is usually index 6)
+    # Auto-detect edition index via structured Get-WindowsImage (Pro is typically index 6 in MCT ESDs)
     if ($ImageIndex -le 0) {
-        $wimInfo = (& dism /Get-WimInfo /WimFile:"$WimPath") -join "`n"
-        Write-Host $wimInfo
-        $blocks = $wimInfo -split "(?m)^Index\s*:\s*" | Select-Object -Skip 1
-        foreach ($b in $blocks) {
-            if ($b -match "^(\d+)" ) {
-                $idx = [int]$Matches[1]
-                if ($b -match "Name\s*:\s*Windows 11 $EditionMatch\b" -and $b -notmatch "Education|Workstation|N\b") {
-                    $ImageIndex = $idx
-                    break
-                }
-            }
+        $imgs = Get-WindowsImage -ImagePath "$WimPath"
+        $imgs | Format-Table ImageIndex, ImageName, ImageSize | Out-Host
+        $target = $imgs | Where-Object { $_.ImageName -eq "Windows 11 $EditionMatch" } | Select-Object -First 1
+        if (-not $target) {
+            $target = $imgs | Where-Object { $_.ImageName -like "Windows 11*$EditionMatch*" -and $_.ImageName -cnotmatch "Education|Workstation| N$" } | Select-Object -First 1
         }
-        if ($ImageIndex -le 0) {
-            foreach ($b in $blocks) {
-                if ($b -match "^(\d+)" -and $b -match "Name\s*:\s*Windows 11") {
-                    $ImageIndex = [int]$Matches[1]
-                    break
-                }
-            }
+        if (-not $target) {
+            $target = $imgs | Where-Object { $_.ImageName -like "Windows 11*" } | Select-Object -First 1
         }
-        if ($ImageIndex -le 0) { $ImageIndex = 1 }
+        if (-not $target) { throw "Could not locate a Windows 11 OS index in $WimPath" }
+        $ImageIndex = [int]$target.ImageIndex
+        Write-Host "Selected index $ImageIndex ($($target.ImageName))" -ForegroundColor Green
     }
 
     Write-Host "[1/7] Exporting index $ImageIndex from $WimPath ..." -ForegroundColor Cyan
@@ -186,7 +177,12 @@ try {
         "Windows\Web\4K",
         "Windows\Web\TouchKeyboard",
         "Windows\System32\InputMethod",
-        "Windows\WinSxS\Backup"
+        "Windows\WinSxS\Backup",
+        "Windows\WinSxS\Temp",
+        "Windows\System32\migwiz",
+        "Windows\SoftwareDistribution",
+        "ProgramData\Microsoft\Windows Defender\Definition Updates",
+        "ProgramData\Microsoft\Windows Defender\Platform"
     )
     foreach ($rel in $deadPaths) {
         Remove-ProtectedPath (Join-Path $mountDir $rel)
@@ -195,7 +191,7 @@ try {
     # Strip huge printer drivers from DriverStore (safe; keeps all USB/HID/Display/Storage/ACPI drivers)
     $repo = Join-Path $mountDir "Windows\System32\DriverStore\FileRepository"
     if (Test-Path $repo) {
-        Get-ChildItem $repo -Directory -Filter "prn*" | ForEach-Object {
+        Get-ChildItem $repo -Directory | Where-Object { $_.Name -like "prn*" -or $_.Name -like "mdm*" -or $_.Name -like "scn*" } | ForEach-Object {
             Remove-ProtectedPath $_.FullName
         }
     }
