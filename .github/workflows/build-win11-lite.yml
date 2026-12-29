@@ -1,0 +1,66 @@
+name: Build Stripped Win11 ARM64 & Upload to Google Drive
+
+on:
+  workflow_dispatch:
+    inputs:
+      gdrive_source_path:
+        description: 'Path to base Windows 11 ARM64 ISO/WIM/ESD on Google Drive'
+        required: true
+        type: string
+      gdrive_dest_folder:
+        description: 'Destination folder on Google Drive'
+        required: true
+        default: 'woa-oneplus-15r'
+        type: string
+      image_index:
+        description: 'Edition index in install.wim'
+        required: true
+        default: '1'
+        type: string
+
+jobs:
+  strip-win11:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install rclone & configure Google Drive
+        shell: pwsh
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RCLONE_CONF)) {
+            throw "RCLONE_CONF secret is not set"
+          }
+          Invoke-WebRequest -Uri "https://downloads.rclone.org/rclone-current-windows-amd64.zip" -OutFile "rclone.zip"
+          Expand-Archive "rclone.zip" -DestinationPath "C:\rclone" -Force
+          $rcExe = Get-ChildItem "C:\rclone" -Recurse -Filter "rclone.exe" | Select-Object -First 1
+          Copy-Item $rcExe.FullName "C:\Windows\System32\rclone.exe" -Force
+          New-Item -ItemType Directory -Force -Path "$env:APPDATA\rclone" | Out-Null
+          Set-Content -Path "$env:APPDATA\rclone\rclone.conf" -Value $env:RCLONE_CONF -Encoding UTF8
+
+      - name: Download base Windows 11 ARM64 image from Google Drive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\woa_work" | Out-Null
+          rclone copy "gdrive:${{ inputs.gdrive_source_path }}" "C:\woa_work" --stats 30s
+          Get-ChildItem "C:\woa_work" | Format-Table Name, Length
+
+      - name: Strip Windows 11 ARM64 offline via DISM
+        shell: pwsh
+        run: |
+          $file = Get-ChildItem "C:\woa_work" | Where-Object { $_.Extension -in ".iso", ".wim", ".esd" } | Select-Object -First 1
+          if (-not $file) { throw "No .iso / .wim / .esd found in C:\woa_work" }
+          if ($file.Extension -eq ".iso") {
+            .\scripts\strip_win11_arm64.ps1 -IsoPath $file.FullName -WorkDir "C:\woa_work" -ImageIndex ${{ inputs.image_index }} -UseRecoveryCompression
+          } else {
+            .\scripts\strip_win11_arm64.ps1 -WimPath $file.FullName -WorkDir "C:\woa_work" -ImageIndex ${{ inputs.image_index }} -UseRecoveryCompression
+          }
+
+      - name: Upload stripped WIM to Google Drive
+        shell: pwsh
+        run: |
+          rclone copy "C:\woa_work\install_macan_lite.wim" "gdrive:${{ inputs.gdrive_dest_folder }}" --stats 30s
+          rclone ls "gdrive:${{ inputs.gdrive_dest_folder }}"
