@@ -96,7 +96,11 @@ try {
         }
         if (-not $shouldKeep) {
             Write-Host "  - $($pkg.PackageName)"
-            Remove-AppxProvisionedPackage -Path $mountDir -PackageName $pkg.PackageName -ErrorAction SilentlyContinue | Out-Null
+            try {
+                Remove-AppxProvisionedPackage -Path $mountDir -PackageName $pkg.PackageName -ErrorAction Stop | Out-Null
+            } catch {
+                Write-Host "    (skipped protected package)" -ForegroundColor DarkYellow
+            }
         }
     }
 
@@ -151,7 +155,11 @@ try {
             foreach ($pat in $removeCaps) {
                 if ($cap.Name -like $pat) {
                     Write-Host "  - Cap: $($cap.Name)"
-                    Remove-WindowsCapability -Path $mountDir -Name $cap.Name -ErrorAction SilentlyContinue | Out-Null
+                    try {
+                        Remove-WindowsCapability -Path $mountDir -Name $cap.Name -ErrorAction Stop | Out-Null
+                    } catch {
+                        Write-Host "    (skipped protected capability)" -ForegroundColor DarkYellow
+                    }
                     break
                 }
             }
@@ -266,7 +274,7 @@ try {
 
     # Cleanup WinSxS while preserving servicing/pnputil
     Write-Host "  Running DISM /StartComponentCleanup /ResetBase..." -ForegroundColor Cyan
-    & dism /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase 2>&1 | Out-Host
+    try { & dism /Image:"$mountDir" /Cleanup-Image /StartComponentCleanup /ResetBase 2>&1 | Out-Host } catch { Write-Host "  Warning: StartComponentCleanup skipped: $_" -ForegroundColor Yellow }
 
     # 7. Commit & export with maximum LZX recovery compression
     Write-Host "[7/7] Committing & exporting solid LZX ESD..." -ForegroundColor Cyan
